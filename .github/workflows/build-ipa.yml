@@ -1,0 +1,69 @@
+name: Build Larp IPA
+
+on:
+  push:
+    branches: [ 'claude/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build Larp.ipa (Xcode 27 / arm64e)
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & iOS SDK info
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i ios || true
+
+      - name: Build unsigned Larp.ipa
+        run: |
+          set -o pipefail
+          chmod +x scripts/build-larp.sh
+          bash scripts/build-larp.sh
+
+      - name: Verify artifact
+        run: |
+          ls -lh build/Larp-unsigned.ipa
+
+      - name: Upload Larp.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Larp-unsigned-IPA
+          path: build/Larp-unsigned.ipa
+          retention-days: 30
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+
+      - name: Publish IPA to GitHub Release
+        if: success() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Any branch -> its own prerelease, so a raw, tap-to-sign .ipa is
+          # downloadable directly from the Releases page (GitHub always re-zips
+          # Actions *artifacts*; release assets are served as-is).
+          TAG="ci-$(printf '%s' "${GITHUB_REF_NAME}" | tr '/' '-')"
+          TITLE="Larp CI build — ${GITHUB_REF_NAME}"
+          NOTES="Unsigned Larp.ipa built with Xcode 27 (arm64e, commit ${GITHUB_SHA}). Sign with your own certificate/profile (Xcode, AltStore, SideStore) before installing on a supported device."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/Larp-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" build/Larp-unsigned.ipa \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

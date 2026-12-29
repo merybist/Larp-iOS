@@ -39,7 +39,11 @@ typedef struct {
 static uint64_t s_gravity_ptrs[8];
 static volatile int s_gravity_ptr_count = 0;
 static const uint64_t kGravityLiteOverlayTag = 0x47524156ULL; // "GRAV"
-static const double kGravityLiteSnapshotScale = 1.22;
+// Snapshots are laid out at their true icon size. A >1 scale made neighbouring
+// snapshots start overlapping, and UICollisionBehavior (mode Everything) then
+// resolved that overlap with a violent separation impulse — the "jitter and
+// vanish" behaviour. Keep 1.0 so items start cleanly separated.
+static const double kGravityLiteSnapshotScale = 1.0;
 
 static uint64_t gl_safe_msg(uint64_t obj, const char *selName,
                             uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
@@ -456,7 +460,10 @@ static uint64_t gl_overlay_for_list_view(uint64_t listView, GL_CGRect *overlayFr
     uint64_t overlay = gl_view_with_frame(overlayFrame);
     if (!r_is_objc_ptr(overlay)) { ch_logf("[GRAVITY] overlay: UIView initWithFrame failed\n"); return 0; }
     gl_set_integer(overlay, "setTag:", kGravityLiteOverlayTag);
-    gl_set_bool(overlay, "setClipsToBounds:", true);
+    // Do NOT clip: at higher magnitude/bounce a fast item can briefly cross the
+    // reference-bounds collision boundary. Clipping made such an item vanish;
+    // leaving it unclipped keeps every icon visible (it just rides the edge).
+    gl_set_bool(overlay, "setClipsToBounds:", false);
     gl_set_bool(overlay, "setUserInteractionEnabled:", false);
     r_msg2_main(window, "addSubview:", overlay, 0, 0, 0);
     if (overlayFrameOut) *overlayFrameOut = overlayFrame;
@@ -489,7 +496,9 @@ static uint64_t gl_overlay_for_list_view_ios26_legacy(uint64_t listView, GL_CGRe
 
     uint64_t overlay = gl_view_with_frame(overlayFrame);
     if (!r_is_objc_ptr(overlay)) { ch_logf("[GRAVITY] live overlay: UIView init failed\n"); return 0; }
-    gl_set_bool(overlay, "setClipsToBounds:", true);
+    // See gl_overlay_for_list_view: unclipped so a boundary-crossing icon stays
+    // visible instead of disappearing.
+    gl_set_bool(overlay, "setClipsToBounds:", false);
     gl_set_bool(overlay, "setUserInteractionEnabled:", false);
     r_msg2_main(window, "addSubview:", overlay, 0, 0, 0);
     if (overlayFrameOut) *overlayFrameOut = overlayFrame;
@@ -1072,11 +1081,14 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
 
     uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", icons);
     if (r_is_objc_ptr(itemBehavior)) {
-        gl_set_double(itemBehavior, "setElasticity:", 0.3);
-        gl_set_double(itemBehavior, "setFriction:", 0.2);
+        // Honor the UI sliders on the live-icon path too (previously hardcoded),
+        // so the default gentle magnitude/bounce apply and icons settle instead
+        // of being flung through the collision boundary and clipped away.
+        gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+        gl_set_double(itemBehavior, "setFriction:", config.friction);
         gl_set_double(itemBehavior, "setDensity:", 1.0);
-        gl_set_double(itemBehavior, "setResistance:", 0.0);
-        gl_set_double(itemBehavior, "setAngularResistance:", 0.0);
+        gl_set_double(itemBehavior, "setResistance:", config.resistance);
+        gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
         gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
         r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
         gl_release(itemBehavior);
@@ -1085,7 +1097,7 @@ static bool gl_build_group_ios26_per_icon(uint64_t groups,
     uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", icons);
     if (r_is_objc_ptr(gravity)) {
         gl_set_double(gravity, "setAngle:", M_PI_2);
-        gl_set_double(gravity, "setMagnitude:", 3.0);
+        gl_set_double(gravity, "setMagnitude:", config.magnitude);
         r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
         int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
         if (n < 8) {
