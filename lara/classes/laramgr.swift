@@ -949,6 +949,47 @@ final class laramgr: ObservableObject {
         guard vfsready else { return -1 }
         return vfs_filesize(path)
     }
+
+    /// Streams a device file to a local destination using the VFS primitive,
+    /// reading in chunks (default 1 MiB) at increasing offsets so large research
+    /// artifacts — kernelcache, dyld shared cache, on-disk daemons — can be
+    /// pulled off the device for offline analysis. Runs synchronously, so call
+    /// it from a background queue. `progress(bytesDone, total)` fires per chunk.
+    /// Returns bytes written, or -1 on failure. `shouldCancel` aborts cleanly.
+    func vfsextract(path: String,
+                    to destURL: URL,
+                    chunk: Int = 1 * 1024 * 1024,
+                    progress: ((Int64, Int64) -> Void)? = nil,
+                    shouldCancel: (() -> Bool)? = nil) -> Int64 {
+        guard vfsready else { return -1 }
+        let total = vfs_filesize(path)
+        if total <= 0 { return -1 }
+
+        let fm = FileManager.default
+        try? fm.removeItem(at: destURL)
+        try? fm.createDirectory(at: destURL.deletingLastPathComponent(),
+                                withIntermediateDirectories: true)
+        guard fm.createFile(atPath: destURL.path, contents: nil),
+              let fh = try? FileHandle(forWritingTo: destURL) else { return -1 }
+        defer { try? fh.close() }
+
+        let chunkSize = max(64 * 1024, chunk)
+        var buf = [UInt8](repeating: 0, count: chunkSize)
+        var offset: Int64 = 0
+        while offset < total {
+            if shouldCancel?() == true { break }
+            let want = Int(min(Int64(chunkSize), total - offset))
+            let n = buf.withUnsafeMutableBytes { raw in
+                vfs_read(path, raw.baseAddress, want, off_t(offset))
+            }
+            if n <= 0 { break }
+            fh.write(Data(buf.prefix(Int(n))))
+            offset += n
+            progress?(offset, total)
+            if n < Int64(want) { break } // short read: EOF or VFS limit
+        }
+        return offset
+    }
     
     func vfsoverwritefromlocalpath(target: String, source: String) -> Bool {
         print("(vfs) target \(source) -> \(target)")

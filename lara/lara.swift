@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 import Darwin
 
 enum taboptions {
-    case applying, tweaks, files, logs
+    case applying, tweaks, research, files, logs
 }
 
 var weonadebugbuild_pjbweouttahereexclamationmark: Bool = false
@@ -60,8 +60,14 @@ struct lara: App {
                         Label(L("Tweaks"), systemImage: "slider.horizontal.3")
                     }
                     .tag(taboptions.tweaks)
-                
-                
+
+                ResearchView()
+                    .tabItem {
+                        Label(L("Research"), systemImage: "ladybug.fill")
+                    }
+                    .tag(taboptions.research)
+
+
                 if showfmintabs {
                     SantanderView(startPath: "/")
                         .tabItem {
